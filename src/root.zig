@@ -55,26 +55,26 @@ pub const Node = struct {
 
 pub const NodePool = struct {
     allocator: Allocator,
-    all_nodes: std.ArrayList(*Node),
+    nodes: std.ArrayList(*Node),
 
     pub fn init(allocator: Allocator) NodePool {
-        return .{
+        return NodePool{
             .allocator = allocator,
-            .all_nodes = std.ArrayList(*Node).init(allocator),
+            .nodes = std.ArrayList(*Node).init(allocator),
         };
     }
 
     pub fn deinit(self: *NodePool) void {
-        for (self.all_nodes.items) |node| {
+        for (self.nodes.items) |node| {
             node.children.deinit();
             self.allocator.destroy(node);
         }
-        self.all_nodes.deinit();
+        self.nodes.deinit();
     }
 
     pub fn acquire(self: *NodePool) *Node {
         const node = self.allocator.create(Node) catch @panic("OOM");
-        self.all_nodes.append(node) catch @panic("OOM");
+        self.nodes.append(node) catch @panic("OOM");
         return node;
     }
 };
@@ -102,11 +102,11 @@ pub const Context = struct {
     /// Clear the tree and start fresh.
     pub fn reset(self: *Context) void {
         // clear all nodes
-        for (self.node_pool.all_nodes.items) |node| {
+        for (self.node_pool.nodes.items) |node| {
             node.children.deinit();
             self.allocator.destroy(node);
         }
-        self.node_pool.all_nodes.clearRetainingCapacity();
+        self.node_pool.nodes.clearRetainingCapacity();
 
         _ = self.text_arena.reset(.retain_capacity);
 

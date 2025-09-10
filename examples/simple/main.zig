@@ -46,7 +46,9 @@ pub fn buildUI(ctx: *Context) void {
                         .width = .fill,
                     }, struct {
                         fn build(c3: *Context) void {
-                            c3.text("Content goes here", .{});
+                            for (0..3) |_| {
+                                c3.text("Content goes here", .{});
+                            }
                         }
                     }.build);
                 }
