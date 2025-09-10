@@ -7,9 +7,12 @@ pub const Size = union(enum) {
     px: f32,
 };
 
+pub const Position = struct { x: f32, y: f32 };
+
 pub const Direction = enum { horizontal, vertical };
 
 pub const ContainerProps = struct {
+    position: Position = .{ .x = 0, .y = 0 },
     direction: Direction = .vertical,
     padding: ?Padding = null,
     gap: f32 = 0,
@@ -18,11 +21,13 @@ pub const ContainerProps = struct {
 };
 
 pub const BoxProps = struct {
+    position: Position = .{ .x = 0, .y = 0 },
     width: Size = .fill,
     height: Size = .fill,
 };
 
 pub const TextProps = struct {
+    position: Position = .{ .x = 0, .y = 0 },
     size: u32 = 16,
     weight: enum { normal, bold } = .normal,
 };
@@ -163,12 +168,28 @@ pub const Context = struct {
 
     fn dumpNode(node: *Node, indent: usize) void {
         for (0..indent) |_| std.debug.print("  ", .{});
-        std.debug.print("{s}", .{@tagName(node.kind)});
+        std.debug.print("{s}[", .{@tagName(node.kind)});
         switch (node.kind) {
-            .text => if (node.text_content) |txt| std.debug.print(" \"{s}\"", .{txt}),
+            .text => {
+                if (node.text_content) |txt| std.debug.print(" \"{s}\",", .{txt});
+            },
             else => {},
         }
-        std.debug.print("\n", .{});
+        switch (node.props) {
+            .container => |props| {
+                std.debug.print(" {any},", .{props.position});
+                std.debug.print(" width: {any}, height: {any}", .{ props.width, props.height });
+            },
+            .box => |props| {
+                std.debug.print(" {any},", .{props.position});
+                std.debug.print(" width: {any}, height: {any}", .{ props.width, props.height });
+            },
+            .text => |props| {
+                std.debug.print(" {any},", .{props.position});
+                std.debug.print(" size: {}", .{props.size});
+            },
+        }
+        std.debug.print("]\n", .{});
         for (node.children.items) |child| dumpNode(child, indent + 1);
     }
 };
