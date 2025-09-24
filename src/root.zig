@@ -1,195 +1,261 @@
+// TODO:
+//
+// implement different layout passes including:
+// 1. width computation
+// 2. x computation
+
 const std = @import("std");
 
-pub const Allocator = std.mem.Allocator;
-
-pub const Size = union(enum) {
-    fill,
-    px: f32,
-};
-
-pub const Position = struct { x: f32, y: f32 };
-
-pub const Direction = enum { horizontal, vertical };
-
-pub const ContainerProps = struct {
-    position: Position = .{ .x = 0, .y = 0 },
-    direction: Direction = .vertical,
-    padding: ?Padding = null,
-    gap: f32 = 0,
-    width: Size = .fill,
-    height: Size = .fill,
-};
-
-pub const BoxProps = struct {
-    position: Position = .{ .x = 0, .y = 0 },
-    width: Size = .fill,
-    height: Size = .fill,
-};
-
-pub const TextProps = struct {
-    position: Position = .{ .x = 0, .y = 0 },
-    size: u32 = 16,
-    weight: enum { normal, bold } = .normal,
-};
-
-pub const Padding = union(enum) {
-    all: f32,
-    symmetric: struct { h: f32, v: f32 },
-};
-
-pub const NodeKind = enum {
-    container,
-    box,
-    text,
-};
-
-pub const NodeProps = union(NodeKind) {
-    container: ContainerProps,
-    box: BoxProps,
-    text: TextProps,
-};
-
-pub const Node = struct {
-    kind: NodeKind,
-    props: NodeProps,
-    text_content: ?[]const u8 = null,
-
-    parent: ?*Node = null,
-    children: std.ArrayList(*Node),
-};
-
-pub const NodePool = struct {
-    allocator: Allocator,
-    nodes: std.ArrayList(*Node),
-
-    pub fn init(allocator: Allocator) NodePool {
-        return NodePool{
-            .allocator = allocator,
-            .nodes = std.ArrayList(*Node).init(allocator),
-        };
-    }
-
-    pub fn deinit(self: *NodePool) void {
-        for (self.nodes.items) |node| {
-            node.children.deinit();
-            self.allocator.destroy(node);
-        }
-        self.nodes.deinit();
-    }
-
-    pub fn acquire(self: *NodePool) *Node {
-        const node = self.allocator.create(Node) catch @panic("OOM");
-        self.nodes.append(node) catch @panic("OOM");
-        return node;
-    }
-};
+const Allocator = std.mem.Allocator;
 
 pub const Context = struct {
     allocator: Allocator,
+    nodes: std.ArrayList(*Node),
     root: ?*Node = null,
     current: ?*Node = null,
-    node_pool: NodePool,
-    text_arena: std.heap.ArenaAllocator,
 
     pub fn init(allocator: Allocator) Context {
         return Context{
             .allocator = allocator,
-            .node_pool = NodePool.init(allocator),
-            .text_arena = std.heap.ArenaAllocator.init(allocator),
+            .nodes = std.ArrayList(*Node).empty,
         };
     }
 
     pub fn deinit(self: *Context) void {
-        self.text_arena.deinit();
-        self.node_pool.deinit();
-    }
-
-    /// Clear the tree and start fresh.
-    pub fn reset(self: *Context) void {
-        // clear all nodes
-        for (self.node_pool.nodes.items) |node| {
-            node.children.deinit();
+        for (self.nodes.items) |node| {
+            node.children.deinit(self.allocator);
             self.allocator.destroy(node);
         }
-        self.node_pool.nodes.clearRetainingCapacity();
-
-        _ = self.text_arena.reset(.retain_capacity);
-
-        self.root = null;
-        self.current = null;
+        self.nodes.deinit(self.allocator);
     }
 
-    pub fn beginNode(self: *Context, kind: NodeKind, props: NodeProps) *Node {
-        const node = self.node_pool.acquire();
-        node.* = .{
-            .kind = kind,
-            .props = props,
-            .children = std.ArrayList(*Node).init(self.allocator),
+    fn beginNode(self: *Context) *Node {
+        const node_ptr = self.allocator.create(Node) catch @panic("OOM");
+        node_ptr.* = .{
             .parent = self.current,
-            .text_content = null,
+            .children = std.ArrayList(*Node).empty,
         };
 
+        self.nodes.append(self.allocator, node_ptr) catch @panic("OOM"); // keep track for cleanup
+
         if (self.current) |parent| {
-            parent.children.append(node) catch @panic("OOM");
+            parent.children.append(self.allocator, node_ptr) catch @panic("OOM");
         } else {
-            self.root = node;
+            self.root = node_ptr;
         }
 
-        self.current = node;
-        return node;
+        self.current = node_ptr;
+        return node_ptr;
     }
 
-    pub fn endNode(self: *Context) void {
+    fn endNode(self: *Context) void {
         if (self.current) |node| {
             self.current = node.parent;
         }
     }
+};
 
-    pub fn container(self: *Context, props: ContainerProps, comptime buildFn: fn (*Context) void) void {
-        _ = self.beginNode(.container, .{ .container = props });
-        buildFn(self);
-        self.endNode();
-    }
+pub const Node = struct {
+    props: Properties = .{}, // desired properties
+    layout: Layout = .{}, // actual computed layout
 
-    pub fn box(self: *Context, props: BoxProps) void {
-        _ = self.beginNode(.box, .{ .box = props });
-        self.endNode();
-    }
+    parent: ?*Node = null,
+    children: std.ArrayList(*Node),
 
-    pub fn text(self: *Context, string: []const u8, props: TextProps) void {
-        var node = self.beginNode(.text, .{ .text = props });
-        node.text_content = self.text_arena.allocator().dupe(u8, string) catch @panic("OOM");
-        self.endNode();
-    }
+    pub fn computeWidth(self: *Node, available_width: f32) f32 {
+        const width_this = self.props.margin.left + self.props.margin.right + self.props.padding.left + self.props.padding.right;
 
-    pub fn dumpTree(self: *Context) void {
-        if (self.root) |r| dumpNode(r, 0);
-    }
-
-    fn dumpNode(node: *Node, indent: usize) void {
-        for (0..indent) |_| std.debug.print("  ", .{});
-        std.debug.print("{s}[", .{@tagName(node.kind)});
-        switch (node.kind) {
-            .text => {
-                if (node.text_content) |txt| std.debug.print(" \"{s}\",", .{txt});
-            },
-            else => {},
+        var width_children: f32 = 0;
+        for (self.children.items) |child| {
+            width_children += child.computeWidth(available_width - width_this);
         }
-        switch (node.props) {
-            .container => |props| {
-                std.debug.print(" {any},", .{props.position});
-                std.debug.print(" width: {any}, height: {any}", .{ props.width, props.height });
-            },
-            .box => |props| {
-                std.debug.print(" {any},", .{props.position});
-                std.debug.print(" width: {any}, height: {any}", .{ props.width, props.height });
-            },
-            .text => |props| {
-                std.debug.print(" {any},", .{props.position});
-                std.debug.print(" size: {}", .{props.size});
-            },
+
+        return width_this + width_children;
+    }
+
+    // pub fn computePosX(self: *Node, width: f32) f32 {
+    //
+    // }
+
+    pub fn computeHeight(self: *Node, available_height: f32) f32 {
+        const height_this = self.props.margin.top + self.props.margin.bottom + self.props.padding.top + self.props.padding.bottom;
+
+        var height_children: f32 = 0;
+        for (self.children.items) |child| {
+            height_children += child.computeHeight(available_height - height_this);
         }
-        std.debug.print("]\n", .{});
-        for (node.children.items) |child| dumpNode(child, indent + 1);
+
+        return height_this + height_children;
     }
 };
+
+pub const Properties = struct {
+    position: Position = .{},
+    size: Size = .{},
+    padding: Padding = .{},
+    margin: Margin = .{},
+    child_gap: f32 = 0,
+    background_color: Color = .{},
+};
+
+pub const Position = struct {
+    x: f32 = 0,
+    y: f32 = 0,
+};
+
+pub const Size = struct {
+    width: Length = .fill,
+    height: Length = .fill,
+
+    const fill: Size = .{
+        .width = .fill,
+        .height = .fill,
+    };
+};
+
+pub const Length = union(enum) {
+    fill: void,
+    px: f32,
+};
+
+pub const Padding = struct {
+    left: f32 = 0,
+    right: f32 = 0,
+    top: f32 = 0,
+    bottom: f32 = 0,
+
+    pub fn all(px: f32) Padding {
+        return Padding{
+            .left = px,
+            .right = px,
+            .top = px,
+            .bottom = px,
+        };
+    }
+};
+
+pub const Margin = struct {
+    left: f32 = 0,
+    right: f32 = 0,
+    top: f32 = 0,
+    bottom: f32 = 0,
+
+    pub fn all(px: f32) Margin {
+        return Margin{
+            .left = px,
+            .right = px,
+            .top = px,
+            .bottom = px,
+        };
+    }
+};
+
+pub const Color = struct {
+    r: f32 = 1,
+    g: f32 = 1,
+    b: f32 = 1,
+
+    pub fn rgb(r: f32, g: f32, b: f32) Color {
+        return Color{
+            .r = r,
+            .g = g,
+            .b = b,
+        };
+    }
+
+    pub fn hex(value: u24) Color {
+        return Color{
+            .r = ((value & 0xff0000) >> 16) / 256,
+            .g = (value & 0x00ff00) >> 8,
+            .b = (value & 0x0000ff),
+        };
+    }
+};
+
+pub const Layout = struct {};
+
+test "node creation and cleanup" {
+    var ctx = Context.init(std.testing.allocator);
+    defer ctx.deinit();
+
+    _ = ctx.beginNode();
+    _ = ctx.beginNode();
+    _ = ctx.beginNode();
+    ctx.endNode();
+    ctx.endNode();
+    ctx.endNode();
+}
+
+test "compute width" {
+    var ctx = Context.init(std.testing.allocator);
+    defer ctx.deinit();
+
+    const parent_margin = 5;
+    const parent_padding = 3;
+    const child1_padding = 4;
+    const child2_margin = 2;
+    const child2_padding = 2;
+
+    var parent = ctx.beginNode();
+    parent.props.size = .fill;
+    parent.props.margin = .all(parent_margin);
+    parent.props.padding = .all(parent_padding);
+
+    var child1 = ctx.beginNode();
+    child1.props.size = .fill;
+    child1.props.padding = .all(child1_padding);
+
+    var child2 = ctx.beginNode();
+    child2.props.size = .fill;
+    child2.props.margin = .all(child2_margin);
+    child2.props.padding = .all(child2_padding);
+
+    ctx.endNode(); // child2
+    ctx.endNode(); // child1
+    ctx.endNode(); // parent
+
+    const available_width = 100;
+    const computed_width = parent.computeWidth(available_width);
+
+    std.debug.assert(computed_width ==
+        (parent_margin + parent_padding) * 2 +
+            child1_padding * 2 +
+            (child2_margin + child2_padding) * 2);
+}
+
+test "compute height" {
+    var ctx = Context.init(std.testing.allocator);
+    defer ctx.deinit();
+
+    const parent_margin = 5;
+    const parent_padding = 3;
+    const child1_padding = 4;
+    const child2_margin = 2;
+    const child2_padding = 2;
+
+    var parent = ctx.beginNode();
+    parent.props.size = .fill;
+    parent.props.margin = .all(parent_margin);
+    parent.props.padding = .all(parent_padding);
+
+    var child1 = ctx.beginNode();
+    child1.props.size = .fill;
+    child1.props.padding = .all(child1_padding);
+
+    var child2 = ctx.beginNode();
+    child2.props.size = .fill;
+    child2.props.margin = .all(child2_margin);
+    child2.props.padding = .all(child2_padding);
+
+    ctx.endNode(); // child2
+    ctx.endNode(); // child1
+    ctx.endNode(); // parent
+
+    const available_height = 100;
+    const computed_height = parent.computeHeight(available_height);
+
+    std.debug.assert(computed_height ==
+        (parent_margin + parent_padding) * 2 +
+            child1_padding * 2 +
+            (child2_margin + child2_padding) * 2);
+}
